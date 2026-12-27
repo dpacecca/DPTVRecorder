@@ -182,6 +182,15 @@ db.exec(`
   }
 })();
 
+// ---- migration: skippable parts (2.11.0) ----
+// media_start: the clock time the file begins at. skip_*: the ads, pre-game and half time found in it.
+(function addSkipColumns() {
+  const cols = db.prepare('PRAGMA table_info(recordings)').all().map((c) => c.name);
+  for (const [name, type] of [['media_start', 'INTEGER'], ['skip_status', 'TEXT'], ['skip_segments', 'TEXT'], ['skip_error', 'TEXT']]) {
+    if (!cols.includes(name)) db.exec(`ALTER TABLE recordings ADD COLUMN ${name} ${type}`);
+  }
+})();
+
 function getSetting(userId, key, fallback = null) {
   const row = db.prepare('SELECT value FROM settings WHERE user_id = ? AND key = ?').get(userId, key);
   return row ? row.value : fallback;

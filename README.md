@@ -55,6 +55,26 @@ program title alone (not the channel name too), since some providers embed
 the event name directly in the channel name for PPV/event channels, which
 made the old channel+title filename redundant.
 
+### Skipping ads, pre-game and half time (2.11.0)
+
+After a recording finishes, the recorder looks for the parts you'd skip. Nothing is cut from the file:
+DPTVPlayer and DPTV Web show a **Skip** button while playback is inside one.
+
+- **Ads** are found by [Comskip](https://github.com/erikkaashoek/Comskip), built into the image
+  (settings in `server/skip/comskip.ini`). It is a guess from black frames, silence and the channel logo,
+  so expect some misses, and more on some channels than others.
+- **Pre-game and half time** in soccer, American football, basketball and ice hockey come from ESPN's
+  play-by-play clock times. The recording's title or channel name has to name both teams.
+- **Rugby, NRL, AFL and other sport** ESPN has no clock times for: the picture is checked for the
+  on-screen scoreboard. It reports nothing unless it sees two long halves with a break between them.
+
+It runs one recording at a time at low priority; a two-hour HD recording can take a good while on a
+small NAS. Older recordings are analysed the first time a player opens them. Turn it off per user in
+**Settings → Recording**, or for everyone with `SKIP_DETECTION=off`.
+
+API: `GET /api/recordings/:id/segments` returns `{ status, segments: [{ type, startMs, endMs }] }`;
+`POST` to the same address analyses again.
+
 ### Default recording line (2.8.0)
 
 If your provider gives you a line just for recording, or allows one connection per line, set it once in

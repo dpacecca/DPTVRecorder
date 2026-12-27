@@ -5,6 +5,7 @@ const { db, getSetting, setSetting, getSystemSetting, setSystemSetting } = requi
 const notifier = require('./notifier');
 const { buildStreamEntryPath, buildCatchupEntryPath, lineStreamEntryPath, lineCatchupEntryPath } = require('./streamEntry');
 const recordingLine = require('./recordingLine');
+const analyzer = require('./skip/analyzer');
 
 const BASE_RECORDINGS_DIR = process.env.RECORDINGS_PATH || '/recordings';
 const PORT = process.env.PORT || 3000;
@@ -144,11 +145,13 @@ function remuxToMkv(row, tsPath) {
       db.prepare(`UPDATE recordings SET filename=? WHERE id=?`).run(mkvFilename, row.id);
       setSetting(row.user_id, `mkv_checked_${row.id}`, '1'); // already finished properly (2.10.4)
       console.log(`[recorder] #${row.id} remux complete, removed source .ts`);
+      analyzer.onCompleted(row.id);
     } else {
       // remux failed - keep the original .ts, it's still a perfectly valid
       // recording, just not repackaged. Don't touch status/filename.
       console.warn(`[recorder] #${row.id} remux to .mkv failed (code ${code}) - keeping the .ts file as-is. ${stderrTail.split('\n').filter(Boolean).slice(-3).join(' | ')}`);
       fs.unlink(mkvPath, () => {}); // clean up any partial .mkv leftover
+      analyzer.onCompleted(row.id);
     }
   });
   proc.on('error', (err) => {
@@ -210,7 +213,7 @@ function buildFfmpegArgs(streamUrl, output, durationSec, muxer, hlsInput = true,
 // whenever a resumed attempt happens to fully finish. Raw MPEG-TS has no
 // trailer/index, so appending mid-stream (even across separate ffmpeg
 // processes) is always safe.
-function runFfmpegSegment(row, streamUrl, outputPath, durationSec, muxer, appendTo, hlsInput = true, atLiveEdge = false) {
+function runFfmpegSegment(row, streamUrl, outputPath, durationSec, muxer, appendTo, hlsInput = true, atLiveEdge = false, onFirstData = null) {
   return new Promise((resolve) => {
     let proc;
     try {
@@ -232,6 +235,7 @@ function runFfmpegSegment(row, streamUrl, outputPath, durationSec, muxer, append
     let stalled = false;
     if (appendTo) {
       proc.stdout.on('data', () => { lastProgressAt = Date.now(); });
+      if (onFirstData) proc.stdout.once('data', onFirstData);
       // {end:false}: a resume reconnects a *new* ffmpeg process onto this
       // same still-open destination stream - ending it when this process's
       // stdout closes would break every subsequent attempt
@@ -376,7 +380,11 @@ async function recordOn(row, onDefault) {
     const startedAt = Date.now();
     // Anything already written to the file means this attempt continues it: rejoin at the live edge.
     const continuing = appendStream ? appendStream.bytesWritten > 0 : attempt > 0;
-    const result = await runFfmpegSegment(row, streamUrl, outputPath, durationSec, muxer, appendStream, !isCatchup && liveExt === 'm3u8', continuing);
+    // Where the file starts in clock time, for lining the game's clock up with it.
+    const markStart = continuing ? null : () => db.prepare('UPDATE recordings SET media_start=? WHERE id=?')
+      .run(isCatchup ? archiveStart : Date.now(), row.id);
+    if (!appendStream) markStart?.();
+    const result = await runFfmpegSegment(row, streamUrl, outputPath, durationSec, muxer, appendStream, !isCatchup && liveExt === 'm3u8', continuing, markStart);
     lastResult = result;
     if (appendStreamErr) lastResult.stderrTail = (lastResult.stderrTail || '') + '\n' + appendStreamErr;
 
@@ -444,6 +452,7 @@ function finalizeRecording(row, format, outputPath, result, resumed) {
     db.prepare(`UPDATE recordings SET status='completed', error=? WHERE id=?`).run(resumed ? `Completed${resumeNote}.` : null, row.id);
     notifier.notifyRecordingCompleted(row.user_id, row.program_title);
     if (format === 'mkv_post' && size > 0) remuxToMkv(row, outputPath);
+    else if (size > 0) analyzer.onCompleted(row.id);
   } else if (!diskFull && size >= MIN_USABLE_BYTES) {
     // ffmpeg reported an error - often at finalization (writing the
     // trailer/seek index) - but a substantial amount of real video was
@@ -455,6 +464,7 @@ function finalizeRecording(row, format, outputPath, result, resumed) {
     db.prepare(`UPDATE recordings SET status='completed', error=? WHERE id=?`).run(warnMsg, row.id);
     notifier.notifyRecordingCompleted(row.user_id, row.program_title);
     if (format === 'mkv_post') remuxToMkv(row, outputPath);
+    else analyzer.onCompleted(row.id);
   } else {
     const errMsg = diskFull
       ? `Recording failed: the recordings disk is full (no space left on device). Free up space on the RECORDINGS_PATH volume and try again.`
@@ -476,6 +486,7 @@ function cancelRecording(userId, id) {
   }
 
   db.prepare(`UPDATE recordings SET status='cancelled' WHERE id=?`).run(id);
+  analyzer.forget(id);
 
   // best-effort cleanup of a partial/complete local file
   if (row.filename) {
@@ -497,6 +508,7 @@ function deleteRecording(userId, id) {
   const row = ownedRowById(userId, id);
   if (!row) throw new Error('Recording not found');
   if (activeProcs.has(id)) throw new Error('Recording is in progress - cancel it first.');
+  analyzer.forget(id);
   if (row.filename) {
     const p = path.join(userRecordingsDir(userId), row.filename);
     fs.unlink(p, () => {});
@@ -525,6 +537,7 @@ function init() {
   db.prepare(`UPDATE recordings SET status='failed', error='Interrupted by a server restart' WHERE status='recording'`).run();
   tickTimer = setInterval(tick, TICK_MS);
   tick();
+  analyzer.init();
   repairUnfinishedMkvs().catch((err) => console.warn(`[recorder] mkv repair stopped: ${err.message}`));
 }
 
@@ -579,10 +592,12 @@ function getRecordingSettings(userId) {
     padAfterMin: after,
     recordingsPath: path.join(BASE_RECORDINGS_DIR, String(userId)),
     recordFormat: recordFormat(userId),
+    detectBreaks: getSetting(userId, 'detect_breaks', '1') === '1',
   };
 }
 
-function setRecordingSettings(userId, { padBeforeMin, padAfterMin, recordFormat: fmt }) {
+function setRecordingSettings(userId, { padBeforeMin, padAfterMin, recordFormat: fmt, detectBreaks }) {
+  if (detectBreaks !== undefined) setSetting(userId, 'detect_breaks', detectBreaks ? '1' : '0');
   if (padBeforeMin !== undefined) setSetting(userId, 'record_pad_before_min', Math.max(0, Number(padBeforeMin) || 0));
   if (padAfterMin !== undefined) setSetting(userId, 'record_pad_after_min', Math.max(0, Number(padAfterMin) || 0));
   if (fmt !== undefined) setSetting(userId, 'record_format', fmt === 'mkv' ? 'mkv_post' : ['ts', 'mkv_post'].includes(fmt) ? fmt : 'ts');
@@ -595,6 +610,7 @@ module.exports = {
   deleteRecording,
   recordingFilePath,
   listRecordings,
+  ownedRowById,
   findForProgram,
   getRecordingSettings,
   setRecordingSettings,

@@ -9,6 +9,7 @@ const notifier = require('./notifier');
 const auth = require('./auth');
 const { makeFileToken } = require('./recordingFiles');
 const timeshift = require('./timeshift');
+const analyzer = require('./skip/analyzer');
 
 const router = express.Router();
 
@@ -266,6 +267,22 @@ router.get('/recordings/:id/stream', (req, res) => {
     filename: found.row.filename,
     status: found.row.status,
   });
+});
+
+// The parts of a recording a player can offer to skip: ads, pre-game, half time.
+// status: none | pending | processing | done | failed. Asking about a finished recording that has
+// never been looked at queues it. POST looks again.
+router.get('/recordings/:id/segments', (req, res) => {
+  const row = recorder.ownedRowById(req.user.id, Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Recording not found' });
+  res.json(analyzer.segmentsFor(row));
+});
+
+router.post('/recordings/:id/segments', (req, res) => {
+  const row = recorder.ownedRowById(req.user.id, Number(req.params.id));
+  if (!row || row.status !== 'completed') return res.status(400).json({ error: 'Only a finished recording can be analysed.' });
+  analyzer.enqueue(row.id);
+  res.json({ status: 'pending' });
 });
 
 router.delete('/recordings/:id', (req, res) => {

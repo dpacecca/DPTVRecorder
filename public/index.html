@@ -226,6 +226,9 @@
       <div class="modal-hint">Recordings are written inside the container at
         <code id="cfgRecPath">/recordings</code>, which maps to the <code>RECORDINGS_DIR</code>
         folder you set in <code>.env</code> / <code>docker-compose.yml</code> on the host.</div>
+      <label class="rec-select-all"><input type="checkbox" id="cfgDetectBreaks"> Find ads, pre-game and half time after recording</label>
+      <div class="modal-hint">DPTV-Player then offers to skip them. Nothing is cut from the file. It runs one
+        recording at a time at low priority and can take a while.</div>
       <div class="modal-error" id="cfgRecError"></div>
       <div class="modal-actions">
         <button id="cfgRecCancel" class="btn-secondary">Cancel</button>

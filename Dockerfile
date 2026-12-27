@@ -12,14 +12,26 @@ COPY package.json ./
 COPY . .
 RUN npm install --omit=dev
 
+# ---- Comskip (commercial detection), built from a pinned commit ----
+FROM node:22-bookworm-slim AS comskip
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git ca-certificates build-essential autoconf automake libtool pkg-config \
+    libargtable2-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/erikkaashoek/Comskip /comskip \
+    && cd /comskip \
+    && git checkout 9d10ec8e126b207e1eed3ddea550c6add48c4241 \
+    && ./autogen.sh && ./configure && make -j"$(nproc)"
+
 # ---- runtime stage ----
 FROM node:22-bookworm-slim
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu tzdata libargtable2-0 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app /app
+COPY --from=comskip /comskip/comskip /usr/local/bin/comskip
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
