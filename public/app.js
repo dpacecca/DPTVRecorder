@@ -52,6 +52,7 @@
     cfgPadBefore: document.getElementById('cfgPadBefore'),
     cfgPadAfter: document.getElementById('cfgPadAfter'),
     cfgRecFormat: document.getElementById('cfgRecFormat'),
+    cfgDetectBreaks: document.getElementById('cfgDetectBreaks'),
     cfgGotifyUrl: document.getElementById('cfgGotifyUrl'),
     cfgGotifyToken: document.getElementById('cfgGotifyToken'),
     cfgNotifyStarted: document.getElementById('cfgNotifyStarted'),
@@ -239,6 +240,7 @@
     els.cfgPadBefore.value = rec.padBeforeMin;
     els.cfgPadAfter.value = rec.padAfterMin;
     els.cfgRecFormat.value = rec.recordFormat || 'ts';
+    els.cfgDetectBreaks.checked = rec.detectBreaks !== false;
     els.cfgRecPath.textContent = rec.recordingsPath;
     const notify = await api('/settings/notifications');
     els.cfgGotifyUrl.value = notify.gotifyUrl || '';
@@ -294,6 +296,7 @@
           padBeforeMin: Number(els.cfgPadBefore.value) || 0,
           padAfterMin: Number(els.cfgPadAfter.value) || 0,
           recordFormat: els.cfgRecFormat.value,
+          detectBreaks: els.cfgDetectBreaks.checked,
         }),
       });
       closeSettingsModal();
