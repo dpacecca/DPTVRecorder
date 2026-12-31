@@ -19,9 +19,35 @@ const USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 const tokenMap = new Map();
 const TOKEN_TTL_MS = 6 * 60 * 60 * 1000; // 6h, plenty for a viewing session
 
-function makeToken(url) {
+// The headers DPTVServer says a channel's stream must be fetched with (an M3U source's #EXTVLCOPT lines).
+function streamHeaders(response) {
+  try {
+    const sent = JSON.parse(response.headers.get('x-stream-headers') || '{}');
+    const named = ['User-Agent', 'Referer', 'Origin'].filter((name) => typeof sent[name] === 'string');
+    return Object.fromEntries(named.map((name) => [name, sent[name]]));
+  } catch {
+    return {};
+  }
+}
+
+// fetch() that follows redirects itself, so the headers named on the way are sent to where it leads.
+async function fetchStream(url, headers, signal) {
+  let next = url;
+  let sent = headers;
+  for (let hop = 0; hop < 10; hop += 1) {
+    const response = await fetch(next, { headers: sent, redirect: 'manual', signal });
+    const location = response.headers.get('location');
+    if (response.status < 300 || response.status >= 400 || !location) return { response, url: next, headers: sent };
+    sent = { ...sent, ...streamHeaders(response) };
+    next = new URL(location, next).toString();
+    if (response.body) await response.body.cancel();
+  }
+  throw new Error('too many redirects');
+}
+
+function makeToken(url, headers) {
   const token = crypto.randomBytes(16).toString('hex');
-  tokenMap.set(token, { url, expires: Date.now() + TOKEN_TTL_MS });
+  tokenMap.set(token, { url, headers, expires: Date.now() + TOKEN_TTL_MS });
   return token;
 }
 
@@ -32,7 +58,7 @@ function resolveToken(token) {
     tokenMap.delete(token);
     return null;
   }
-  return entry.url;
+  return entry;
 }
 
 setInterval(() => {
@@ -58,8 +84,8 @@ function extractExt(url, fallback) {
   return fallback;
 }
 
-function proxyPathFor(url, fallbackExt) {
-  const token = makeToken(url);
+function proxyPathFor(url, fallbackExt, headers) {
+  const token = makeToken(url, headers);
   const ext = extractExt(url, fallbackExt);
   return `/api/hls/${token}.${ext}`;
 }
@@ -69,17 +95,17 @@ function proxyPathFor(url, fallbackExt) {
 // resolved to an absolute upstream URL and replaced with an opaque
 // /api/hls/<token>.<ext> reference back through this proxy - preserving the
 // real extension so downstream players/ffmpeg don't reject it.
-function rewriteUri(uri, baseUrl, fallbackExt) {
+function rewriteUri(uri, baseUrl, fallbackExt, headers) {
   let absolute;
   try {
     absolute = new URL(uri, baseUrl).toString();
   } catch {
     return null;
   }
-  return proxyPathFor(absolute, fallbackExt);
+  return proxyPathFor(absolute, fallbackExt, headers);
 }
 
-function rewritePlaylist(body, baseUrl) {
+function rewritePlaylist(body, baseUrl, headers) {
   const lines = body.split(/\r?\n/);
   const out = lines.map((line) => {
     const trimmed = line.trim();
@@ -104,12 +130,12 @@ function rewritePlaylist(body, baseUrl) {
       // server (credentials embedded in the path, and blocked by CORS in a
       // browser context) instead of through this proxy.
       return line.replace(/URI="([^"]+)"/g, (match, uri) => {
-        const path = rewriteUri(uri, baseUrl, 'key');
+        const path = rewriteUri(uri, baseUrl, 'key', headers);
         return path ? `URI="${path}"` : match;
       });
     }
 
-    const path = rewriteUri(trimmed, baseUrl, 'ts');
+    const path = rewriteUri(trimmed, baseUrl, 'ts', headers);
     return path || line;
   });
   return out.filter((line) => line !== null).join('\n');
@@ -122,14 +148,16 @@ async function hlsProxyHandler(req, res) {
   const tokenExt = req.params.tokenExt || '';
   const token = tokenExt.includes('.') ? tokenExt.slice(0, tokenExt.lastIndexOf('.')) : tokenExt;
   if (!token) return res.status(400).send('missing token');
-  const url = resolveToken(token);
-  if (!url) return res.status(410).send('stream link expired, reselect the channel');
+  const entry = resolveToken(token);
+  if (!entry) return res.status(410).send('stream link expired, reselect the channel');
+  const { url } = entry;
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
   res.on('error', () => {});
   try {
-    const upstream = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: controller.signal });
+    const fetched = await fetchStream(url, { 'User-Agent': USER_AGENT, ...entry.headers }, controller.signal);
+    const upstream = fetched.response;
     if (!upstream.ok) {
       const body = await upstream.text().catch(() => '');
       return res.status(upstream.status).send(`upstream error (${upstream.status})${body ? ': ' + body.slice(0, 200) : ''}`);
@@ -143,7 +171,7 @@ async function hlsProxyHandler(req, res) {
     // from (upstream.url) - NOT the URL we originally requested. Using the
     // wrong base here silently constructs nonsense hybrid URLs that the
     // panel correctly rejects as invalid.
-    const finalUrl = upstream.url || url;
+    const finalUrl = fetched.url;
 
     // Content-sniff the first bytes rather than trust headers/extensions - some panels send playlists
     // with a generic or missing Content-Type. Only a playlist is read in full (it is small and has to be
@@ -171,7 +199,7 @@ async function hlsProxyHandler(req, res) {
       }
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader('Cache-Control', 'no-store');
-      return res.send(rewritePlaylist(Buffer.concat(parts).toString('utf8'), finalUrl));
+      return res.send(rewritePlaylist(Buffer.concat(parts).toString('utf8'), finalUrl, fetched.headers));
     }
 
     // binary segment (.ts / .aac / etc), or a raw live stream - stream through as-is
@@ -208,8 +236,9 @@ function tsProxyPathFor(url) {
 async function tsProxyHandler(req, res) {
   const token = req.params.token || '';
   if (!token) return res.status(400).send('missing token');
-  const url = resolveToken(token);
-  if (!url) return res.status(410).send('stream link expired, reselect the channel');
+  const entry = resolveToken(token);
+  if (!entry) return res.status(410).send('stream link expired, reselect the channel');
+  const { url } = entry;
 
   const controller = new AbortController();
   req.on('close', () => controller.abort());
@@ -219,7 +248,7 @@ async function tsProxyHandler(req, res) {
 
   let upstream;
   try {
-    upstream = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: controller.signal });
+    ({ response: upstream } = await fetchStream(url, { 'User-Agent': USER_AGENT, ...entry.headers }, controller.signal));
   } catch (err) {
     if (controller.signal.aborted) return; // client already disconnected - nothing to report
     return res.status(502).send('proxy error: ' + err.message);
