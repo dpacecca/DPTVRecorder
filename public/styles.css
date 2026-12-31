@@ -64,7 +64,7 @@ header{
   text-transform:uppercase;
 }
 .brand h1 span{color:var(--amber);}
-/* The family lockup (DPTV-Player, DPTV-Server, DPTV Web): the tile, then "DPTV RECORDER". */
+/* The family lockup (DPTV-Player, DPTVServer, DPTV Web): the tile, then "DPTV RECORDER". */
 .brand-logo{ width:30px; height:30px; display:block; }
 .auth-logo{ width:64px; height:64px; display:block; margin:0 auto -4px; }
 .sync-bar{ display:flex; align-items:center; gap:14px; }
@@ -121,7 +121,7 @@ select#autoSync:focus, button:focus-visible, input:focus-visible{ outline:2px so
 .top-tab:hover{ color:var(--text); }
 .top-tab.on{ background:var(--amber); color:#1a1305; }
 
-/* ---------- the Settings menu, as DPTV-Server's ---------- */
+/* ---------- the Settings menu, as DPTVServer's ---------- */
 .side-nav{
   flex:none; width:240px; background:var(--panel); border-right:1px solid var(--border); padding:12px 10px;
   display:flex; flex-direction:column; gap:4px; overflow-y:auto;
