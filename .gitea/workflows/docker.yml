@@ -1,0 +1,28 @@
+# Builds the image straight into the Unraid host's Docker through the runner's docker.sock.
+# Nothing is pushed to a registry: use "dptv-recorder:latest" as the container's image.
+name: Build Docker image
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*.*.*" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          TAGS="-t dptv-recorder:${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAGS="$TAGS -t dptv-recorder:${GITHUB_REF_NAME#v}"
+          else
+            TAGS="$TAGS -t dptv-recorder:latest"
+          fi
+          DOCKER_BUILDKIT=1 docker build $TAGS .
+          docker image ls dptv-recorder
