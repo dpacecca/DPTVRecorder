@@ -1,0 +1,17 @@
+# Catches up on an update that was put off because the recorder was busy. Does nothing otherwise.
+name: Update recorder container
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Update the running container (waits while recording)
+        run: python3 .gitea/scripts/redeploy.py

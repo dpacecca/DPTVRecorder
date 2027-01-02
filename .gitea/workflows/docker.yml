@@ -1,5 +1,6 @@
 # Builds the image straight into the Unraid host's Docker through the runner's docker.sock.
-# Nothing is pushed to a registry: use "dptv-recorder:latest" as the container's image.
+# Nothing is pushed to a registry: use "dptv-recorder:latest" as the container's image. The container
+# is then recreated after each build; deploy.yml retries if it was recording at the time.
 name: Build Docker image
 
 on:
@@ -16,6 +17,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the GitHub merge needs the history
+
+      - name: Keep the image the container is running
+        run: python3 .gitea/scripts/redeploy.py --keep
 
       - name: Build
         run: |
@@ -36,3 +40,7 @@ jobs:
           SYNC_REPO: dpacecca/DPTVRecorder
           SYNC_BRANCH: main
         run: bash .gitea/scripts/sync_github.sh
+
+      - name: Update the running container (waits while recording)
+        if: github.ref == 'refs/heads/main'
+        run: python3 .gitea/scripts/redeploy.py
